@@ -1724,6 +1724,8 @@ def test_sdk_build_references_the_python_owned_safe_rust_wrapper(
 ) -> None:
     archive = tmp_path / "librusticol_capi.a"
     archive.write_bytes(b"static archive")
+    shared = tmp_path / "librusticol_capi.dylib"
+    shared.write_bytes(b"shared library")
     link = {
         "schema_version": 1,
         "target": "aarch64-apple-darwin",
@@ -1747,6 +1749,7 @@ def test_sdk_build_references_the_python_owned_safe_rust_wrapper(
     monkeypatch.setattr(sdk.subprocess, "run", fake_run)
     monkeypatch.setattr(sdk, "_cargo_messages", lambda _stdout: ())
     monkeypatch.setattr(sdk, "_static_library", lambda _messages: archive)
+    monkeypatch.setattr(sdk, "_shared_library", lambda _messages: shared)
     monkeypatch.setattr(sdk, "_native_tokens", lambda _stderr: ())
     monkeypatch.setattr(sdk, "_typed_link_arguments", lambda _tokens, _target: link)
     monkeypatch.setattr(sdk, "_scan_archive", lambda _archive: None)
@@ -1787,6 +1790,8 @@ def test_sdk_build_references_the_python_owned_safe_rust_wrapper(
     ]
     metadata = json.loads((staging / "metadata.json").read_text(encoding="utf-8"))
     assert metadata["rust_source"] == "rust/rusticol.rs"
+    assert metadata["shared_library"] == "lib/librusticol_capi.dylib"
+    assert (staging / metadata["shared_library"]).read_bytes() == b"shared library"
 
 
 def test_python_extension_rebuilds_and_refreshes_embedded_sdk() -> None:

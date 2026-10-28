@@ -82,6 +82,32 @@ def test_sdk_info_returns_a_complete_native_link_line(
     assert info.cargo_encoded_rust_flags.split("\x1f") == list(info.rust_flags)
 
 
+def test_shared_sdk_selection_and_missing_library(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _sdk(tmp_path)
+    monkeypatch.setattr(config, "_resource_root", lambda: root)
+    monkeypatch.setattr(config, "_package_version", lambda: "0.1.0")
+    with pytest.raises(config.SdkUnavailableError, match="does not provide shared"):
+        config.load_sdk_info(linkage="shared")
+    metadata_path = root / "metadata.json"
+    metadata = json.loads(metadata_path.read_text())
+    metadata["shared_library"] = "lib/librusticol_capi.so"
+    metadata_path.write_text(json.dumps(metadata))
+    with pytest.raises(config.SdkUnavailableError, match="missing SDK resource"):
+        config.load_sdk_info(linkage="shared")
+    shared = root / metadata["shared_library"]
+    shared.write_bytes(b"shared")
+    info = config.load_sdk_info(linkage="shared")
+    assert info.linkage == "shared"
+    assert info.link_flags == (str(shared), f"-Wl,-rpath,{shared.parent}")
+    assert config.load_sdk_info().library.suffix == ".a"
+    metadata["shared_library"] = "../../outside"
+    metadata_path.write_text(json.dumps(metadata))
+    with pytest.raises(config.SdkUnavailableError, match="escapes its resource root"):
+        config.load_sdk_info(linkage="shared")
+
+
 def test_rustflags_cli_emits_shell_safe_rustc_arguments(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -172,11 +198,18 @@ def standalone_sdk(tmp_path: Path) -> tuple[Path, dict[str, str]]:
     return package, environment
 
 
+@pytest.mark.parametrize("shared", (False, True))
 @pytest.mark.parametrize("invocation", ("console", "module"))
 def test_standalone_sdk_query_does_not_initialize_numerical_packages(
-    standalone_sdk: tuple[Path, dict[str, str]], invocation: str
+    standalone_sdk: tuple[Path, dict[str, str]], invocation: str, shared: bool
 ) -> None:
     package, environment = standalone_sdk
+    if shared:
+        metadata_path = package / "_sdk/metadata.json"
+        metadata = json.loads(metadata_path.read_text())
+        metadata["shared_library"] = "lib/librusticol_capi.dylib"
+        metadata_path.write_text(json.dumps(metadata))
+        (package / "_sdk" / metadata["shared_library"]).write_bytes(b"shared")
     command = (
         [sys.executable, "-m", "rusticol_config"]
         if invocation == "module"
@@ -189,7 +222,7 @@ def test_standalone_sdk_query_does_not_initialize_numerical_packages(
         ]
     )
     result = subprocess.run(
-        [*command, "--json"],
+        [*command, "--json", *(["--shared"] if shared else [])],
         cwd=package.parent,
         env=environment,
         capture_output=True,
@@ -200,6 +233,12 @@ def test_standalone_sdk_query_does_not_initialize_numerical_packages(
     payload = json.loads(result.stdout)
     assert result.stderr == ""
     assert payload["package_version"] == "0.1.0"
+    if shared:
+        assert payload["library"] == str(package / "_sdk/lib/librusticol_capi.dylib")
+        assert payload["link_flags"] == [
+            payload["library"], f"-Wl,-rpath,{package / '_sdk/lib'}"
+        ]
+        return
     assert payload["library"] == str(package / "_sdk/lib/librusticol_capi.a")
     assert payload["link_flags"] == [
         payload["library"],

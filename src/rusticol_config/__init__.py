@@ -29,6 +29,7 @@ class SdkInfo:
     rust_source: Path
     system_libraries: tuple[str, ...]
     frameworks: tuple[str, ...]
+    linkage: str = "static"
 
     @property
     def cflags(self) -> tuple[str, ...]:
@@ -36,6 +37,8 @@ class SdkInfo:
 
     @property
     def link_flags(self) -> tuple[str, ...]:
+        if self.linkage == "shared":
+            return (str(self.library), f"-Wl,-rpath,{self.library.parent}")
         libraries = tuple(f"-l{name}" for name in self.system_libraries)
         frameworks = tuple(
             token for name in self.frameworks for token in ("-framework", name)
@@ -72,7 +75,7 @@ def _resource_root() -> Path:
     spec = importlib.util.find_spec("pyamplicol")
     if spec is None or spec.origin is None or not Path(spec.origin).is_file():
         raise SdkUnavailableError(
-            "Rusticol's static SDK requires a normally installed, unpacked "
+            "Rusticol's native SDK requires a normally installed, unpacked "
             "pyamplicol wheel"
         )
     return Path(spec.origin).resolve().parent / "_sdk"
@@ -108,7 +111,9 @@ def _confined(root: Path, relative: str) -> Path:
     return path
 
 
-def load_sdk_info() -> SdkInfo:
+def load_sdk_info(*, linkage: str = "static") -> SdkInfo:
+    if linkage not in {"static", "shared"}:
+        raise SdkUnavailableError(f"unsupported SDK linkage: {linkage}")
     root = _resource_root()
     metadata = _load_json(root / "metadata.json")
     link = _load_json(root / "link.json")
@@ -123,7 +128,10 @@ def load_sdk_info() -> SdkInfo:
         raise SdkUnavailableError(
             "Rusticol SDK metadata version does not match pyamplicol"
         )
-    library = _confined(root, str(metadata["archive"]))
+    library_key = "shared_library" if linkage == "shared" else "archive"
+    if library_key not in metadata:
+        raise SdkUnavailableError(f"installed SDK does not provide {linkage} linking")
+    library = _confined(root, str(metadata[library_key]))
     for required in (
         "include/rusticol.h",
         "include/rusticol.hpp",
@@ -144,6 +152,7 @@ def load_sdk_info() -> SdkInfo:
         ),
         system_libraries=tuple(map(str, link.get("system_libraries", []))),
         frameworks=tuple(map(str, link.get("frameworks", []))),
+        linkage=linkage,
     )
 
 
@@ -153,6 +162,10 @@ def _parser() -> argparse.ArgumentParser:
         description="Report paths and typed linker arguments for Rusticol's SDK.",
     )
     group = parser.add_mutually_exclusive_group(required=True)
+    parser.add_argument(
+        "--shared", action="store_true",
+        help="Select the shared SDK instead of the static archive",
+    )
     group.add_argument("--abi-version", action="store_true")
     group.add_argument("--version", action="store_true")
     group.add_argument("--target", action="store_true")
@@ -171,7 +184,7 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        info = load_sdk_info()
+        info = load_sdk_info(linkage="shared" if args.shared else "static")
     except SdkUnavailableError as error:
         _parser().error(str(error))
 

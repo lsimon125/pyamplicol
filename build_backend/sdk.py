@@ -170,6 +170,16 @@ def _subprocess_excerpt(*streams: str, lines: int = 120) -> str:
 
 
 def _static_library(messages: list[dict[str, Any]]) -> Path:
+    return _library_artifact(messages, {".a", ".lib"}, "static archive")
+
+
+def _shared_library(messages: list[dict[str, Any]]) -> Path:
+    return _library_artifact(messages, {".so", ".dylib", ".dll"}, "shared library")
+
+
+def _library_artifact(
+    messages: list[dict[str, Any]], suffixes: set[str], description: str
+) -> Path:
     candidates: list[Path] = []
     for message in messages:
         if message.get("reason") != "compiler-artifact":
@@ -179,12 +189,12 @@ def _static_library(messages: list[dict[str, Any]]) -> Path:
             continue
         for filename in message.get("filenames", []):
             path = Path(str(filename))
-            if path.suffix in {".a", ".lib"}:
+            if path.suffix in suffixes:
                 candidates.append(path)
     unique = sorted(set(candidates))
     if len(unique) != 1:
         raise RuntimeError(
-            "expected one rusticol-capi static archive, found "
+            f"expected one rusticol-capi {description}, found "
             + ", ".join(map(str, unique))
         )
     return unique[0]
@@ -407,6 +417,11 @@ int main(void) {{
             *(["-I", str(virtual_header.parent)] if virtual_header is not None else []),
             str(probe_source),
             str(archive),
+            *(
+                [f"-Wl,-rpath,{archive.parent}"]
+                if archive.suffix in {".so", ".dylib"}
+                else []
+            ),
             *_native_link_flags(link, target),
             "-o",
             str(probe_binary),
@@ -421,7 +436,7 @@ int main(void) {{
             detail = (completed.stderr or completed.stdout).strip()
             suffix = f": {detail}" if detail else ""
             raise RuntimeError(
-                "Rusticol static archive failed the complete C ABI link probe" + suffix
+                "Rusticol SDK library failed the complete C ABI link probe" + suffix
             )
         completed = subprocess.run(
             [str(probe_binary)],
@@ -433,7 +448,7 @@ int main(void) {{
             detail = (completed.stderr or completed.stdout).strip()
             suffix = f": {detail}" if detail else ""
             raise RuntimeError(
-                "Rusticol static archive failed the C ABI execution probe" + suffix
+                "Rusticol SDK library failed the C ABI execution probe" + suffix
             )
 
 
@@ -543,6 +558,7 @@ def build_sdk(root: Path, target_dir: Path) -> Path:
         )
     messages = _cargo_messages(completed.stdout)
     archive = _static_library(messages)
+    shared = _shared_library(messages)
     if not archive.is_file():
         raise RuntimeError(f"cargo reported a missing static archive: {archive}")
     link = _typed_link_arguments(_native_tokens(completed.stderr), target)
@@ -555,7 +571,24 @@ def build_sdk(root: Path, target_dir: Path) -> Path:
         link=link,
         target=target,
     )
+    _validate_archive_linkage(
+        shared,
+        header=root / "rust/crates/rusticol-capi/include/rusticol.h",
+        virtual_header=root / "rust/loop-reduction/sdk/include/rusticol_virtual.h",
+        link=link,
+        target=target,
+    )
+    return _stage_sdk(root, target_dir, archive, shared, link)
 
+
+def _stage_sdk(
+    root: Path,
+    target_dir: Path,
+    archive: Path,
+    shared: Path,
+    link: Mapping[str, Any],
+) -> Path:
+    """Package already validated libraries and their matching public headers."""
     staging = target_dir.parent / "wheel-data" / "_sdk"
     if staging.is_symlink() or (staging.exists() and not staging.is_dir()):
         raise RuntimeError(f"Rusticol SDK staging path is unsafe: {staging}")
@@ -578,6 +611,7 @@ def build_sdk(root: Path, target_dir: Path) -> Path:
     library = staging / "lib" / archive_name
     library.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(archive, library)
+    shutil.copy2(shared, library.parent / shared.name)
     (staging / "link.json").write_text(
         json.dumps(link, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
@@ -588,8 +622,9 @@ def build_sdk(root: Path, target_dir: Path) -> Path:
                 "schema_version": 1,
                 "abi_version": 1,
                 "version": _package_version(root),
-                "target": target,
+                "target": link["target"],
                 "archive": f"lib/{archive_name}",
+                "shared_library": f"lib/{shared.name}",
                 "rust_source": "rust/rusticol.rs",
             },
             indent=2,
