@@ -10,6 +10,8 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from symbolica import Symbol
+
 from pyamplicol.api.errors import CompatibilityError
 from pyamplicol.evaluators.symbolica_helpers import _symbolica_instruction_program
 from pyamplicol.runtime.symbolica_exact import (
@@ -45,6 +47,14 @@ def compile_correlated_rescue(
     stages = execution["compiled"]["stage_evaluators"]
     helpers: list[str] = []
     statements: list[str] = []
+    functions = {
+        Symbol.CONJ: "conjq",
+        Symbol.SQRT: "csqrtq",
+        Symbol.EXP: "cexpq",
+        Symbol.LOG: "clogq",
+        Symbol.SIN: "csinq",
+        Symbol.COS: "ccosq",
+    }
 
     def emit(evaluator: Any, inputs: Any) -> list[str]:
         if evaluator.chunks:
@@ -123,15 +133,8 @@ def compile_correlated_rescue(
             elif op == "assign" and len(instruction) == 3:
                 expression = ref(instruction[2])
             elif op == "fun" and len(instruction) == 6 and not instruction[3]:
-                function_name = str(instruction[2]).split("::")[-1]
-                functions = dict(
-                    conj="conjq",
-                    sqrt="csqrtq",
-                    exp="cexpq",
-                    log="clogq",
-                    sin="csinq",
-                    cos="ccosq",
-                )
+                # Symbol identity is independent of terminal colours and namespaces.
+                function_name = instruction[2]
                 if function_name not in functions or len(instruction[4]) != 1:
                     raise CompatibilityError(
                         "Unsupported native rescue function: " + repr(instruction)
