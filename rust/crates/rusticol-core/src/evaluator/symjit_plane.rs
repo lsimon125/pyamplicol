@@ -552,7 +552,7 @@ impl SymjitPlaneKernel {
         let stored = crate::symjit_huge_pages::without_huge_pages(bytes);
         let mut input = stored.as_ref();
         let mut application = guard_symjit_panic(
-            || Application::load(&mut input, &loader_config),
+            || load_plane_application(&mut input, &loader_config),
             || format!("load plane application {}", display_path.display()),
         )?
         .map_err(|error| {
@@ -2138,6 +2138,46 @@ fn validate_application(
     Ok(optimization_level)
 }
 
+/// `Application::load`, with SymJIT's register promotion (`Config::set_promote`)
+/// for complex kernels with shared subroutines on x86-64.
+///
+/// Since 2.31 SymJIT passes a complex argument of a subroutine in two
+/// registers. Without promotion the subroutine stores them with two 8-byte
+/// stores and loads the number with one 16-byte load, which the processor
+/// cannot serve from its store buffer: one point per call took 1.4 to 1.7
+/// times as long as with 2.28.5. Promotion keeps such an argument in registers
+/// or stores it whole. It moves values between registers and stack slots; the
+/// arithmetic and its order stay, and with them every bit of the results
+/// (only the sign and payload of a NaN may differ). The stored options
+/// (`Config::opt`) are unchanged, for the check of the canonical options.
+fn load_plane_application(input: &mut &[u8], config: &Config) -> Result<Application, String> {
+    fn text(error: impl std::fmt::Display) -> String {
+        error.to_string()
+    }
+    let stored = *input;
+    let (mut prog, reals, mut mir) = Application::read_sjb(input, config).map_err(text)?;
+    if cfg!(target_arch = "x86_64")
+        && prog.config().is_complex()
+        && prog.config().compress()
+        && !mir.code.is_complexified
+    {
+        if !prog.builder.ft.is_empty() {
+            // Only `load` checks the functions a kernel calls against `config`.
+            Application::load(&mut &*stored, config).map_err(text)?;
+        }
+        prog.builder.config.set_promote(true);
+        if let Ok(mirs) = prog.builder.prepare_kernel_mirs(&mut mir, false)
+            && let Ok(application) = Application::with_mir(prog, reals, mir, mirs)
+            && application.compiled.is_some()
+        {
+            return Ok(application);
+        }
+        // A kernel SymJIT cannot promote is compiled as stored.
+    }
+    *input = stored;
+    Application::load(input, config).map_err(text)
+}
+
 /// Decodes and validates a storage-v4 SymJIT plane application's pre-complexifier
 /// MIR without compiling native machine code (for exact algebraic verification
 /// of the executed binary64 plane kernel alongside its saved exact state).
@@ -3080,6 +3120,109 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Eight copies of one expression in different arguments: compress mode
+    /// makes a subroutine of it.
+    fn repeated_model() -> String {
+        let mut lines = Vec::new();
+        for k in 0..8 {
+            let (t, p) = (4 * k, |i: usize| (k + i) % 6);
+            let (a, b, c, d) = (p(0), p(1), p(2), p(3));
+            let (u, v, w) = (t + 1, t + 2, t + 3);
+            lines.extend([
+                format!("('mul', ('temp', {t}), [('param', {a}), ('param', {b})], 0)"),
+                format!("('add', ('temp', {u}), [('temp', {t}), ('param', {c})], 0)"),
+                format!("('mul', ('temp', {v}), [('temp', {u}), ('temp', {t})], 0)"),
+                format!("('add', ('temp', {w}), [('temp', {v}), ('param', {d})], 0)"),
+                format!("('assign', ('out', {k}), ('temp', {w}))"),
+            ]);
+        }
+        format!("([{}], 32, [])", lines.join(",\n"))
+    }
+
+    #[test]
+    fn promotion_at_load_keeps_every_bit_of_a_kernel_with_subroutines() {
+        const POINTS: usize = 64;
+        let bytes =
+            compile_symbolica_program_to_plane_application_bytes(&repeated_model(), 6, 8, 2, true)
+                .unwrap();
+        let config = explicit_loader_config().unwrap();
+        let (_, _, mir) = Application::read_sjb(&mut &bytes[..], &config).unwrap();
+        // (the stored form is that before `Complexifier`, which marks the
+        // arguments as complex)
+        assert!(
+            mir.code.iter().any(|instruction| matches!(
+                instruction,
+                symjit::backend::MirInstruction::SaveArgs { .. }
+            )),
+            "the kernel has no subroutine"
+        );
+        let plain = Application::load(&mut &bytes[..], &config).unwrap();
+        let mut input = &bytes[..];
+        let loaded = load_plane_application(&mut input, &config).unwrap();
+        assert!(input.is_empty());
+        assert_eq!(loaded.config.opt, plain.config.opt);
+        assert!(!plain.config.promote());
+        assert_eq!(loaded.config.promote(), cfg!(target_arch = "x86_64"));
+
+        let evaluate = |mut application: Application| {
+            application.prepare_simd();
+            let applet = application.seal().unwrap();
+            let lanes = applet
+                .compiled_simd
+                .as_ref()
+                .map_or(1, |kernel| kernel.count_lanes());
+            let kernels = [
+                (applet.scalar_plane_kernel(), 1),
+                (applet.simd_plane_kernel(), lanes),
+            ];
+            let mut outputs = Vec::new();
+            for (kernel, step) in kernels {
+                let Some(kernel) = kernel else { continue };
+                let mut planes: Vec<Vec<f64>> = (0..28)
+                    .map(|plane| {
+                        (0..POINTS)
+                            .map(|point| ((plane * 37 + point * 101) % 211) as f64 / 53.0 - 1.9)
+                            .collect()
+                    })
+                    .collect();
+                let table: Vec<_> = planes
+                    .iter_mut()
+                    // SAFETY: each plane outlives the calls below.
+                    .map(|plane| unsafe {
+                        SymjitPlaneDescriptor::from_raw_parts(plane.as_mut_ptr(), POINTS)
+                    })
+                    .collect();
+                for point in (0..POINTS).step_by(step) {
+                    let status = unsafe {
+                        kernel(
+                            std::ptr::null(),
+                            table.as_ptr(),
+                            point,
+                            applet.params.as_ptr(),
+                        )
+                    };
+                    assert_eq!(status, 0);
+                }
+                outputs.push(
+                    planes[12..]
+                        .iter()
+                        .flatten()
+                        .map(|value| value.to_bits())
+                        .collect::<Vec<_>>(),
+                );
+            }
+            outputs
+        };
+        let expected = evaluate(plain);
+        assert_eq!(evaluate(loaded), expected);
+        assert!(expected.iter().all(|kernel| *kernel == expected[0]));
+        assert!(
+            expected[0]
+                .iter()
+                .all(|bits| f64::from_bits(*bits).is_finite())
+        );
     }
 
     #[test]
