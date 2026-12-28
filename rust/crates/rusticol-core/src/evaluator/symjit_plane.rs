@@ -2150,6 +2150,9 @@ fn validate_application(
 /// arithmetic and its order stay, and with them every bit of the results
 /// (only the sign and payload of a NaN may differ). The stored options
 /// (`Config::opt`) are unchanged, for the check of the canonical options.
+///
+/// Compiling a kernel takes 1.4 to 1.8 times as long as without promotion, 0.1
+/// to 2 ms more per kernel, once per process.
 fn load_plane_application(input: &mut &[u8], config: &Config) -> Result<Application, String> {
     fn text(error: impl std::fmt::Display) -> String {
         error.to_string()
