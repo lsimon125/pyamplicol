@@ -41,25 +41,33 @@ rayon = "1.10"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip", "raw_value"] }
 sha2 = "0.10"
-symbolica = { version = "=3.0.2", default-features = false, features = ["bincode", "integer-gmp", "float-mpfr", "native_code_generation"] }
-symjit = { version = "=2.28.5", default-features = false }
+symbolica = { version = "=3.1.0", default-features = false, features = ["bincode", "integer-gmp", "float-mpfr", "native_code_generation"] }
+symjit = { version = "=2.31.1", default-features = false }
 thiserror = "2.0"
 wide = "1.7"
 
-# Symbolica: symbolica-dev/symbolica's `community` branch d0424f9e (main
-# 238dc613 plus the author's community-only commits; the Python Community
-# release is built from it, and FeynKit needs its symbolica::utils::resources).
-# It carries the author's versions of the upstream PR symbolica-dev#163's
-# DualNumber component views, complex-modulus Dual derivatives, normalized
-# polynomial factors and state-omitting evaluator saves; no fork is linked.
-# NinjaRS, oneloopmaster and TIRust pin the same revision in their own
-# standalone [patch] (only this root's [patch] applies here). One revision
-# for the kernel and its numerical and graph crates.
+# Symbolica 3.1.0, Numerica 3.1.0 and Graphica 3.0.1 are the crates.io releases
+# (3.1.0 contains the state-omitting evaluator saves that were on the
+# `community` branch); every crate of the graph resolves to them, since the
+# [patch] sections of NinjaRS, oneloopmaster and TIRust apply only when they are
+# the root workspace. SymJIT 2.31.1 is the version Symbolica 3.1.0 requires.
 [patch.crates-io]
-symbolica = { git = "https://github.com/symbolica-dev/symbolica.git", rev = "d0424f9e414d3007889f8a98b404a1b1a91b37a7" }
-numerica = { git = "https://github.com/symbolica-dev/symbolica.git", rev = "d0424f9e414d3007889f8a98b404a1b1a91b37a7" }
-graphica = { git = "https://github.com/symbolica-dev/symbolica.git", rev = "d0424f9e414d3007889f8a98b404a1b1a91b37a7" }
 symbolica-typst-plugin = { git = "https://github.com/symbolica-dev/symbolica-typst-plugin", rev = "57b7455b37c30f4f87353c0073e49f5225e937ab" }
+
+# NinjaRS d58aa96f pins FeynKit/Spenso to the fork revision ea3faaae = d1904bf2 plus
+# one commit that puts `conj` into Numerica's basic numeric trait, where the Symbolica
+# revision d0424f9e has it. The released Numerica 3.1.0 has it in `Real` again, so
+# its base d1904bf2 is the revision that fits. Remove when NinjaRS moves its pin.
+[patch."https://github.com/ValentinHirschi/gammaloop.git"]
+feynkit-kinematics = { git = "https://github.com/alphal00p/gammaloop.git", rev = "d1904bf2bd5bf4f26969a73b415095e941a55610" }
+feynkit-graph = { git = "https://github.com/alphal00p/gammaloop.git", rev = "d1904bf2bd5bf4f26969a73b415095e941a55610" }
+feynkit-model = { git = "https://github.com/alphal00p/gammaloop.git", rev = "d1904bf2bd5bf4f26969a73b415095e941a55610" }
+feynkit-generator = { git = "https://github.com/alphal00p/gammaloop.git", rev = "d1904bf2bd5bf4f26969a73b415095e941a55610" }
+feynkit-amplitude = { git = "https://github.com/alphal00p/gammaloop.git", rev = "d1904bf2bd5bf4f26969a73b415095e941a55610" }
+spenso = { git = "https://github.com/alphal00p/gammaloop.git", rev = "d1904bf2bd5bf4f26969a73b415095e941a55610" }
+idenso = { git = "https://github.com/alphal00p/gammaloop.git", rev = "d1904bf2bd5bf4f26969a73b415095e941a55610" }
+symbolica-utils = { git = "https://github.com/alphal00p/gammaloop.git", rev = "d1904bf2bd5bf4f26969a73b415095e941a55610" }
+linnet = { git = "https://github.com/alphal00p/gammaloop.git", rev = "d1904bf2bd5bf4f26969a73b415095e941a55610" }
 
 [profile.dev]
 debug = 0

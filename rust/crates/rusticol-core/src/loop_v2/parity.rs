@@ -2923,6 +2923,8 @@ impl PlaneKernelCode {
             SymjitReg::Temp | SymjitReg::Right => 1,
             SymjitReg::Gen(g) => g as usize + 2,
             SymjitReg::Static(_) => return None,
+            // An alias of another register, only in code being compiled: no certificate.
+            SymjitReg::Raw(_) => return None,
         };
         // SymJIT `Complexifier::real_regs` is `[bool; 32]`.
         (idx < 32).then_some(idx)

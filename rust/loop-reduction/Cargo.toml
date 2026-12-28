@@ -19,10 +19,10 @@ default = ["tir"]
 tir = ["dep:iregi-rust", "dep:iregi-masters", "rusticol-core/tirust-capability"]
 
 [dependencies]
-# FeynKit (GammaLoop): the fork ValentinHirschi/gammaloop `pyamplicol-community`
-# = alphal00p/gammaloop d1904bf2 + Spenso's `conj` in Numerica 3.1's numeric
-# trait, the revision NinjaRS pins (one gammaloop source in the graph).
-feynkit-kinematics = { git = "https://github.com/ValentinHirschi/gammaloop.git", rev = "ea3faaae063b1400570c15cf7e055f48312e9329", default-features = false, features = ["native"] }
+# FeynKit (GammaLoop): alphal00p/gammaloop d1904bf2, whose Spenso fits the released
+# Numerica 3.1.0; the root [patch] moves NinjaRS's pin to it as well (one gammaloop
+# source in the graph).
+feynkit-kinematics = { git = "https://github.com/alphal00p/gammaloop.git", rev = "d1904bf2bd5bf4f26969a73b415095e941a55610", default-features = false, features = ["native"] }
 pyamplicol = { path = "../crates/pyamplicol" }
 rusticol-core = { path = "../crates/rusticol-core", features = ["symbolica-runtime", "python-generation-bridge", "loop-v2"] }
 # NinjaRS main after PR #25 (its oneloopmaster pin moved to a4b16f70, the
@@ -47,7 +47,7 @@ ninjars-symbolica = { git = "https://github.com/alphal00p/ninjars.git", rev = "d
 # d0424f9e, + #21, the native binary64 / double-double C0's cancellation-free
 # series at small external momenta), the revision NinjaRS and TIRust pin.
 oneloop = { git = "https://github.com/alphal00p/oneloopmaster.git", rev = "a4b16f70f113202b491761a7c3da0b8f1e09ac60", default-features = false, features = ["generated-evaluators", "rust-codegen"] }
-symbolica = { version = "=3.0.2", default-features = false, features = ["integer-gmp", "float-mpfr"] }
+symbolica = { version = "=3.1.0", default-features = false, features = ["integer-gmp", "float-mpfr"] }
 # The parallel reduction of a call's lanes on the executor's pool (`lane_slices`).
 rayon.workspace = true
 serde = { version = "1", features = ["derive"] }

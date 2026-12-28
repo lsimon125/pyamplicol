@@ -27,4 +27,4 @@ rusticol-core = { path = "../../crates/rusticol-core", features = ["symbolica-ru
 rusticol-loop-reduction = { path = "..", default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
-symbolica = { version = "=3.0.2", default-features = false, features = ["integer-gmp", "float-mpfr"] }
+symbolica = { version = "=3.1.0", default-features = false, features = ["integer-gmp", "float-mpfr"] }
