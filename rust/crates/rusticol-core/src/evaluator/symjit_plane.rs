@@ -26,7 +26,8 @@ use symjit::{
 };
 
 const SYMJIT_APPLICATION_MAGIC: usize = 0x4056_8795_410d_08e9;
-const SYMJIT_APPLICATION_STORAGE_VERSION: usize = 4;
+/// SymJIT 2.31.1 writes version 5 (2.28.5 wrote 4) and reads both.
+const SYMJIT_APPLICATION_STORAGE_VERSIONS: std::ops::RangeInclusive<usize> = 4..=5;
 const MAX_OPTIMIZATION_LEVEL: u8 = 3;
 
 type PlaneKernelFn = CompiledPlaneFunc<f64>;
@@ -2060,10 +2061,12 @@ fn authenticate_storage_v4(bytes: &[u8], display_path: &Path) -> RusticolResult<
             .try_into()
             .map_err(|_| RusticolError::internal("could not decode SymJIT storage version"))?,
     );
-    if version != SYMJIT_APPLICATION_STORAGE_VERSION {
+    if !SYMJIT_APPLICATION_STORAGE_VERSIONS.contains(&version) {
         return Err(RusticolError::compatibility(format!(
-            "SymJIT plane application {} uses storage version {version}, expected {SYMJIT_APPLICATION_STORAGE_VERSION}",
-            display_path.display()
+            "SymJIT plane application {} uses storage version {version}, expected {} to {}",
+            display_path.display(),
+            SYMJIT_APPLICATION_STORAGE_VERSIONS.start(),
+            SYMJIT_APPLICATION_STORAGE_VERSIONS.end()
         )));
     }
     Ok(())
