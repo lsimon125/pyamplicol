@@ -112,7 +112,9 @@ use ninjars_symbolica::OneLoopNativeMasters;
 pub use ninjars_symbolica::PoleSelection;
 use ninjars_symbolica::cancellation_ladder::LadderRule;
 pub use rusticol_core::loop_execution::v2::Poles;
-use rusticol_core::loop_execution::v2::{RescueCarrier, TrackedPrecision, TrackedSums};
+use rusticol_core::loop_execution::v2::{
+    RescueCarrier, TrackedPrecision, TrackedSums, tracked_uncertainty,
+};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use symbolica::{domains::float::Real, evaluate::EvaluationDomain};
@@ -2357,42 +2359,71 @@ where
 }
 
 /// The rule of [`V2Reducer::set_unrescued`] for a refused ladder `record` of a
-/// lane with the numerator `coefficients`, in a carrier of `working` bits: None
-/// when its best value is not consistent with zero ([`consistent_with_zero`]),
-/// else the bound of that value ([`below_resolution_bound`]), where credible.
+/// lane whose numerator `lost` bits before the reduction ([`numerator_loss`]),
+/// in a carrier of `working` bits: None when its best value is not consistent
+/// with zero ([`consistent_with_zero`]), else the bound of that value
+/// ([`below_resolution_bound`]), where credible.
 ///
-/// Both take the resolution of this carrier, `2^-k` of the lane's term moduli
-/// (their largest over the Laurent coefficients, as the engine's own stability
-/// test reads them), in place of the record's: that is the rounding of the
-/// highest rung alone, while the inputs, which no rung improves, leave a lane
-/// that vanishes for momenta on their mass shells with the momenta's rounding.
-/// `k` is half the carrier's bits, below which the stability test accepts no
-/// value (`EvaluationStatus::Unstable`), or the largest tracked precision of a
-/// coefficient less the ladder's margin where that is smaller: a numerator of
-/// rounding noise alone resolves nothing (`k = 0`).
+/// The lane is consistent with zero when it lost half the carrier's bits, the
+/// level below which the engine's stability test accepts no value
+/// (`EvaluationStatus::Unstable`), counted from the terms its numerator was
+/// formed of: a numerator that is only the momenta's distance from their mass
+/// shells has lost most of them before the reduction. The numerator's relative
+/// error enters the lane's terms, so the value is resolved to `2^-k` of the
+/// term moduli (the largest over the Laurent coefficients, as that test reads
+/// them), `k` the bits the numerator kept less the ladder's margin, and at most
+/// half the carrier's bits. The record's own bound does not serve here: it is
+/// the rounding of the highest rung alone, which takes the inputs as exact.
 fn vanishing_without_rescue<T: NativeFloat>(
     record: &crate::LadderLaneRecord<T>,
     working: u32,
-    coefficients: &[Complex<T>],
+    lost: f64,
 ) -> Option<Option<[f64; 3]>>
 where
     Complex<T>: Real + EvaluationDomain,
 {
-    let known = coefficients
-        .iter()
-        .flat_map(|c| [&c.re, &c.im])
-        .filter(|x| !x.is_fully_zero())
-        .map(|x| x.get_precision())
-        .max()?;
-    let margin = LadderRule::default().margin_bits as u32;
-    let kept = (working / 2).min(known.saturating_sub(margin));
+    let half = f64::from(working) / 2.0;
+    let kept = f64::from(working) - lost - LadderRule::default().margin_bits;
     let moduli = record.term_moduli?.into_iter().fold(0.0, f64::max);
-    let resolved = crate::LadderLaneRecord {
-        absolute_bound: Some([moduli * (-f64::from(kept)).exp2(); 3]),
+    let within = |bits: f64| crate::LadderLaneRecord {
+        absolute_bound: Some([moduli * (-bits.max(0.0)).exp2(); 3]),
         ..record.clone()
     };
-    consistent_with_zero(&resolved)?;
-    Some(below_resolution_bound(&resolved))
+    consistent_with_zero(&within(half - lost))?;
+    Some(below_resolution_bound(&within(half.min(kept))))
+}
+
+/// The bits the numerator of lane `lane` lost before its reduction: `log2` of
+/// its coefficients' summed uncertainty ([`tracked_uncertainty`]) over that of
+/// the same coefficients known to all `working` bits. A coefficient counts
+/// times the power of the lane's largest momentum component or mass that its
+/// monomial stands for, so that one of few tracked bits weighs by what it adds
+/// to the numerator. None for a numerator of exact zeros.
+fn numerator_loss<T: Carrier>(input: &BucketInput<T>, lane: usize, working: u32) -> Option<f64> {
+    let lifted = |mut x: T| {
+        x.set_precision(working);
+        x
+    };
+    let size = |z: &Complex<T>| lifted(z.re.norm()) + lifted(z.im.norm());
+    let row = |width: usize| lane * width..(lane + 1) * width;
+    let zero = input.scales[lane].re.zero();
+    let shifts = input.shifts[row(4 * input.n)].iter().map(size);
+    let masses = input.masses[row(input.n)].iter().map(|m| size(m).sqrt());
+    let momentum = shifts
+        .chain(masses)
+        .fold(lifted(zero.clone()), |a, b| if b > a { b } else { a });
+    let (mut terms, mut uncertainty) = (lifted(zero.clone()), lifted(zero));
+    let coefficients = &input.coefficients[row(ncoeff(input.rank))];
+    for (c, powers) in coefficients.iter().zip(monomials(input.rank)) {
+        let weight = momentum.pow(u64::from(powers.iter().sum::<u32>()));
+        terms += size(c) * &weight;
+        uncertainty += lifted(tracked_uncertainty(c)) * &weight;
+    }
+    if terms.is_fully_zero() {
+        return None;
+    }
+    let units = terms.from_i64(2).pow(u64::from(working));
+    Some((uncertainty * units / terms).to_f64().log2().max(0.0))
 }
 
 fn template(rank: usize) -> (String, Vec<String>) {
@@ -2588,14 +2619,11 @@ where
                 } else if unrescued
                     && !record.served
                     && record.sector == 0
-                    && let Some(bound) = vanishing_without_rescue(
-                        &record,
-                        working,
-                        &input.coefficients[(start + row) * width..(start + row + 1) * width],
-                    )
+                    && let Some(lost) = numerator_loss(input, start + row, working)
+                    && let Some(bound) = vanishing_without_rescue(&record, working, lost)
                 {
-                    // The same rule where no lane rescue follows, at the
-                    // resolution of this carrier: returned with its bound.
+                    // The same where no lane rescue follows, by the bits the
+                    // lane lost in this carrier: returned with its bound.
                     vanishing_bound[row] = bound;
                     best[row] = record.best;
                     zero_reason[row] = Some(UNCERTIFIED_VANISHING_ARBITRARY);
@@ -2766,8 +2794,8 @@ impl V2Reducer {
     /// ladder refuses it: its numerator keeps the momenta's rounding, or its
     /// own, to few tracked bits, and no rung meets the target. The generic
     /// engine returns such a lane itself, uncertified
-    /// ([`UNCERTIFIED_VANISHING_ARBITRARY`]) and with its bound, when its best
-    /// value is consistent with zero within the resolution of this carrier
+    /// ([`UNCERTIFIED_VANISHING_ARBITRARY`]) and with its bound, when the lane
+    /// lost half of this carrier's bits, its numerator's own loss included
     /// ([`vanishing_without_rescue`]); any other refused lane stays refused.
     /// Arbitrary precision only: the fixed carriers track no input precision,
     /// and their ladder serves the lane.
@@ -4237,14 +4265,23 @@ mod tests {
     }
 
     /// The rule where no lane rescue follows (`V2Reducer::set_unrescued`), on
-    /// the bubble above at 256 bits: a lane zero by symmetry whose numerator
-    /// keeps the rounding of its inputs to two tracked bits
-    /// (`N = 1 + 2 q0 + 1e-70 i`), and one whose numerator is nothing else
-    /// (`N = 1e-70`), are refused by every rung; without a lane rescue they
-    /// are returned uncertified, with a bound that covers them. A lane whose
-    /// terms cancel to less than half the carrier's bits is not consistent
-    /// with zero (`N = 2^100 (1 + 2 q0) + i`, at a target no rung meets): it
-    /// stays refused. The default (a lane rescue follows) refuses all three.
+    /// the bubble above at 256 bits, whose `N = 1 + 2 q0` is zero by symmetry
+    /// and whose `N = i` gives -1.34 i. Every rung refuses these lanes; without
+    /// a lane rescue each is returned uncertified, with a bound in the given
+    /// range that covers its value:
+    /// - the symmetry zero with the rounding of its inputs, to two tracked bits
+    ///   (`1 + 2 q0 + 1e-70 i`), and a numerator that is nothing else;
+    /// - a numerator that is rounding as a whole, known to 84 bits, of which
+    ///   the reduction cancels 62 (`2^-200 (1 + 2 q0) + 2^-262 i`): its value is
+    ///   far above `2^-76` of its terms, yet lost more than half the bits;
+    /// - one that cancels to between a half and three quarters of the bits
+    ///   (`2^153 (1 + 2 q0) + i`, with a coefficient of two tracked bits);
+    /// - one whose largest coefficients are the uncertain ones: `1.2 2^200 +
+    ///   2^201 q0 + i`, stored to two bits as the symmetry zero, is -4.3e59.
+    ///
+    /// A lane whose terms cancel to less than half the bits is not consistent
+    /// with zero (`2^100 (1 + 2 q0) + i`, at a target no rung meets): it stays
+    /// refused. The default (a lane rescue follows) refuses them all.
     #[test]
     fn a_vanishing_arbitrary_precision_lane_is_returned_when_no_rescue_follows() {
         use symbolica::domains::float::RealLike;
@@ -4253,8 +4290,9 @@ mod tests {
             .unwrap()
             .precision_bits();
         let float = |x: f64| Float::with_val(bits, x);
-        let noise = || Float::with_val(2, 1e-70);
-        let run = |unrescued: bool, target: f64, c0: Complex<Float>, c1: Float| {
+        let known = |kept: u32, x: f64| Float::with_val(kept, x);
+        let two = |k: i32| 2f64.powi(k);
+        let run = |unrescued: bool, target: f64, c0: Complex<Float>, c1: Complex<Float>| {
             let mut reducer = V2Reducer::new("arbitrary", Some(77), "generic", true).unwrap();
             reducer.set_target(target);
             reducer.set_unrescued(unrescued);
@@ -4270,7 +4308,7 @@ mod tests {
             let s_matrix = batch(vec![c(0.0), c(1.0), c(1.0), c(0.0)], 4);
             let mut numerator = vec![c(0.0); ncoeff(1)];
             numerator[0] = c0;
-            numerator[1] = Complex::new(c1, float(0.0));
+            numerator[1] = c1;
             let coefficients = batch(numerator, ncoeff(1));
             let group = FamilyGroup {
                 propagators: 2,
@@ -4288,9 +4326,32 @@ mod tests {
         };
         let status = |output: &V2Output| output.direct[0].statuses()[0].1.clone();
         let default = crate::reduction_policy::DEFAULT_TARGET;
-        for (c0, c1, largest) in [
-            (Complex::new(float(1.0), noise()), float(2.0), 1e-36),
-            (Complex::new(noise(), float(0.0)), float(0.0), 1e-68),
+        for (c0, c1, range) in [
+            (
+                Complex::new(float(1.0), known(2, 1e-70)),
+                Complex::new(float(2.0), float(0.0)),
+                1e-39..1e-36,
+            ),
+            (
+                Complex::new(known(2, 1e-70), float(0.0)),
+                Complex::new(float(0.0), float(0.0)),
+                1e-70..1e-68,
+            ),
+            (
+                Complex::new(known(84, two(-200)), known(20, two(-262))),
+                Complex::new(known(84, two(-199)), float(0.0)),
+                1.34 * two(-262)..1.35 * two(-262),
+            ),
+            (
+                Complex::new(float(two(153)), float(1.0)),
+                Complex::new(float(two(154)), known(2, 1e-70)),
+                1e8..1e10,
+            ),
+            (
+                Complex::new(known(2, 1.2 * two(200)), float(1.0)),
+                Complex::new(known(2, two(201)), float(0.0)),
+                4.32e59..1e63,
+            ),
         ] {
             let refused = run(false, default, c0.clone(), c1.clone());
             assert_ne!(status(&refused), "success");
@@ -4307,21 +4368,55 @@ mod tests {
                 _ => panic!("an arbitrary-precision batch"),
             };
             assert!(
-                0.0 < value && value <= bound[0] && bound[0] < largest,
-                "{value:e} {bound:?}"
+                0.0 < value && value <= bound[0] && range.contains(&bound[0]),
+                "{value:e} {bound:?} {range:?}"
             );
         }
-        let big = 2f64.powi(100);
         for unrescued in [false, true] {
             let output = run(
                 unrescued,
                 1e-90 * crate::reduction_policy::RESCUE_SAFETY,
-                Complex::new(float(big), float(1.0)),
-                float(2.0 * big),
+                Complex::new(float(two(100)), float(1.0)),
+                Complex::new(float(two(101)), float(0.0)),
             );
             assert_ne!(status(&output), "success", "{unrescued}");
             assert!(output.uncertified.is_empty());
         }
+    }
+
+    /// What a numerator lost before its reduction ([`numerator_loss`]): its
+    /// terms' uncertainty, each coefficient times the powers of the lane's
+    /// largest momentum component. At momentum 2^6 the numerator
+    /// `1 + 2^-10 q0`, whose second coefficient keeps 12 of 256 bits, is known
+    /// to `2^(-10 + 6 - 12)` of its terms, `1 + 2^-4`.
+    #[test]
+    fn a_numerators_loss_weighs_its_coefficients_by_the_momentum() {
+        let _unlock = pyamplicol::unlock();
+        let c =
+            |bits: u32, x: f64| Complex::new(Float::with_val(bits, x), Float::with_val(256, 0.0));
+        let mut shifts = vec![c(256, 0.0); 8];
+        shifts[4] = c(256, -64.0);
+        let mut coefficients = vec![c(256, 0.0); ncoeff(1)];
+        let mut input = BucketInput {
+            n: 2,
+            rank: 1,
+            ids: vec![0],
+            shifts,
+            masses: vec![c(256, 4.0), c(256, 4.0)],
+            scales: vec![c(256, 1.0)],
+            s_matrix: vec![c(256, 0.0); 4],
+            coefficients: coefficients.clone(),
+            origins: Vec::new(),
+        };
+        assert_eq!(numerator_loss(&input, 0, 256), None);
+        coefficients[0] = c(256, 1.0);
+        input.coefficients = coefficients.clone();
+        assert_eq!(numerator_loss(&input, 0, 256), Some(0.0));
+        coefficients[1] = c(12, 2f64.powi(-10));
+        input.coefficients = coefficients;
+        let lost = numerator_loss(&input, 0, 256).unwrap();
+        let expected = f64::from(256 - 16) - 1.0625f64.log2();
+        assert!((lost - expected).abs() < 1e-9, "{lost} {expected}");
     }
 
     /// The external reviewer's generic double-double case: the bubble
