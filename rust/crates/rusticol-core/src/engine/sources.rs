@@ -655,7 +655,7 @@ impl ExecutionRuntime {
                     out.len()
                 )));
             }
-            out[0] = c_generic(T::from(1.0), T::new_zero());
+            out[0] = c_generic(binary64(1.0), T::new_zero());
             return Ok(());
         }
         if dimension == 2 && family == GenericWavefunctionFamilyManifest::Fermion {
@@ -768,7 +768,7 @@ where
     if crossing.phase == [1.0, 0.0] {
         return;
     }
-    let phase = c_generic(T::from(crossing.phase[0]), T::from(crossing.phase[1]));
+    let phase = c_generic(binary64(crossing.phase[0]), binary64(crossing.phase[1]));
     for component in out {
         *component *= &phase;
     }

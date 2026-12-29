@@ -4967,6 +4967,12 @@ impl NativeRuntime {
         })
     }
 
+    /// [`Self::evaluate_f64`] of a compiled artifact at `decimal_digits`
+    /// significant digits, with decimal momenta: binary64 for 16 digits,
+    /// double-double for 32, and otherwise at least
+    /// `ceil(decimal_digits * log2(10))` bits: Symbolica's fixed-width
+    /// `Float256` up to 77 digits, MPFR above and for the points that
+    /// `Float256` cannot represent.
     #[cfg(feature = "symbolica-runtime")]
     pub fn evaluate_with_precision(
         &mut self,
@@ -5005,7 +5011,7 @@ impl NativeRuntime {
         self.ensure_exact_model_parameters()?;
         if decimal_digits == 32 {
             let batch = self.prepare_double_batch(momenta, point_count)?;
-            let (mut values, _profile) = self.runtime.run_double(&batch)?;
+            let (mut values, _profile) = self.runtime.run_generic(&batch, None)?;
             self.apply_process_group_factor_high_precision(&mut values, None);
             return Ok(NativeDecimalEvaluation {
                 values: format_decimal_values(values, decimal_digits),
@@ -5014,11 +5020,81 @@ impl NativeRuntime {
         }
         let binary_precision = decimal_digits_to_bits(decimal_digits);
         let batch = self.prepare_float_batch(momenta, point_count, binary_precision)?;
-        let (mut values, _profile) = self.runtime.run_float(&batch, binary_precision)?;
-        self.apply_process_group_factor_high_precision(&mut values, Some(binary_precision));
+        let (values, ()) = evaluate_float256_or_float(
+            self,
+            &batch,
+            binary_precision,
+            Self::total_rows,
+            Self::total_rows,
+        )?;
         Ok(NativeDecimalEvaluation {
             values: format_decimal_values(values, decimal_digits),
             decimal_digits,
+        })
+    }
+
+    /// The trees of `batch` for [`evaluate_float256_or_float`].
+    #[cfg(feature = "symbolica-runtime")]
+    fn total_rows<T>(
+        &mut self,
+        batch: &[Vec<[T; 4]>],
+        _first_point: usize,
+        binary_precision: Option<u32>,
+    ) -> RusticolResult<PointRows<T, ()>>
+    where
+        T: RusticolHighPrecisionNumber,
+        Complex<T>: Real + EvaluationDomain,
+    {
+        let (mut values, _profile) = self.runtime.run_generic(batch, binary_precision)?;
+        self.apply_process_group_factor_high_precision(&mut values, binary_precision);
+        Ok((values, ()))
+    }
+
+    /// The resolved trees of `batch` and their helicity and colour indices,
+    /// for [`evaluate_float256_or_float`].
+    #[cfg(feature = "symbolica-runtime")]
+    fn resolved_rows<T>(
+        &mut self,
+        batch: &[Vec<[T; 4]>],
+        binary_precision: Option<u32>,
+        selected_helicities: Option<&BTreeSet<String>>,
+        selected_colors: Option<&BTreeSet<String>>,
+    ) -> RusticolResult<PointRows<T, [Vec<usize>; 2]>>
+    where
+        T: RusticolHighPrecisionNumber,
+        Complex<T>: Real + EvaluationDomain,
+    {
+        let (mut resolved, _profile) = self.runtime.run_resolved_generic(
+            batch,
+            binary_precision,
+            selected_helicities,
+            selected_colors,
+        )?;
+        self.apply_process_group_factor_high_precision(&mut resolved.values, binary_precision);
+        let indices = [resolved.helicity_indices, resolved.color_indices];
+        Ok((resolved.values, indices))
+    }
+
+    #[cfg(feature = "symbolica-runtime")]
+    fn evaluate_resolved_float256_or_float(
+        &mut self,
+        batch: &[Vec<[Float; 4]>],
+        binary_precision: u32,
+        helicities: Option<&BTreeSet<String>>,
+        colors: Option<&BTreeSet<String>>,
+    ) -> RusticolResult<ResolvedValues<Float>> {
+        let (values, [helicity_indices, color_indices]) = evaluate_float256_or_float(
+            self,
+            batch,
+            binary_precision,
+            |native, batch, _, bits| native.resolved_rows(batch, bits, helicities, colors),
+            |native, batch, _, bits| native.resolved_rows(batch, bits, helicities, colors),
+        )?;
+        Ok(ResolvedValues {
+            values,
+            point_count: batch.len(),
+            helicity_indices,
+            color_indices,
         })
     }
 
@@ -5203,16 +5279,12 @@ impl NativeRuntime {
         } else {
             let binary_precision = decimal_digits_to_bits(decimal_digits);
             let batch = self.prepare_float_batch(momenta, point_count, binary_precision)?;
-            let (mut resolved, _profile) = self.runtime.run_resolved_generic(
+            let resolved = self.evaluate_resolved_float256_or_float(
                 &batch,
-                Some(binary_precision),
+                binary_precision,
                 selected_helicities.as_ref(),
                 selected_colors.as_ref(),
             )?;
-            self.apply_process_group_factor_high_precision(
-                &mut resolved.values,
-                Some(binary_precision),
-            );
             decimal_resolved_evaluation(resolved, &physics.manifest, decimal_digits)?
         };
         self.publish_color_ids(&mut evaluation.color_ids);
@@ -5394,16 +5466,12 @@ impl NativeRuntime {
         }
         let binary_precision = decimal_digits_to_bits(decimal_digits);
         let batch = self.prepare_float_batch(momenta, point_count, binary_precision)?;
-        let (mut resolved, _profile) = self.runtime.run_resolved_generic(
+        let resolved = self.evaluate_resolved_float256_or_float(
             &batch,
-            Some(binary_precision),
+            binary_precision,
             selected_helicities.as_ref(),
             None,
         )?;
-        self.apply_process_group_factor_high_precision(
-            &mut resolved.values,
-            Some(binary_precision),
-        );
         let values = sum_resolved_helicities(
             resolved.values,
             resolved.point_count,

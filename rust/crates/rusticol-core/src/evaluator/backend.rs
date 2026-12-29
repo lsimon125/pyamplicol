@@ -2255,6 +2255,7 @@ fn flatten_exact_evaluators_from_store(
                 exact_eval: None,
                 exact_eval_source: Some(payloads.source(state_path)?),
                 double_eval: None,
+                float256_eval: None,
                 arb_eval: None,
                 input_len: *input_len,
                 output_len: *output_len,
@@ -2278,6 +2279,7 @@ fn flatten_exact_evaluators_from_store(
                 exact_eval: None,
                 exact_eval_source: Some(payloads.source(state_path)?),
                 double_eval: None,
+                float256_eval: None,
                 arb_eval: None,
                 input_len: *input_len,
                 output_len: *output_len,
@@ -2368,6 +2370,8 @@ pub(crate) fn flatten_evaluators_from_store(
                     #[cfg(feature = "symbolica-runtime")]
                     double_eval: None,
                     #[cfg(feature = "symbolica-runtime")]
+                    float256_eval: None,
+                    #[cfg(feature = "symbolica-runtime")]
                     arb_eval: None,
                     input_len: *input_len,
                     output_len: *output_len,
@@ -2422,6 +2426,7 @@ pub(crate) fn flatten_evaluators_from_store(
                     exact_eval: Some(exact_eval),
                     exact_eval_source: None,
                     double_eval: None,
+                    float256_eval: None,
                     arb_eval: None,
                     input_len: *input_len,
                     output_len: *output_len,
@@ -2474,6 +2479,8 @@ pub(crate) fn flatten_evaluators_from_store(
                     exact_eval_source,
                     #[cfg(feature = "symbolica-runtime")]
                     double_eval: None,
+                    #[cfg(feature = "symbolica-runtime")]
+                    float256_eval: None,
                     #[cfg(feature = "symbolica-runtime")]
                     arb_eval: None,
                     input_len: *input_len,

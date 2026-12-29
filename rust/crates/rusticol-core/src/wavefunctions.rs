@@ -22,6 +22,12 @@ where
     Complex::new(T::new_zero(), T::new_zero())
 }
 
+/// A finite binary64 constant, which every carrier holds exactly.
+#[cfg(feature = "symbolica-runtime")]
+pub(super) fn binary64<T: TryFrom<f64>>(value: f64) -> T {
+    T::try_from(value).unwrap_or_else(|_| unreachable!("{value} is a finite constant"))
+}
+
 #[cfg(feature = "symbolica-runtime")]
 pub(super) fn c_generic<T>(re: T, im: T) -> Complex<T> {
     Complex::new(re, im)
@@ -76,7 +82,7 @@ where
 #[cfg(feature = "symbolica-runtime")]
 pub(super) fn light_cone_sum_generic<T>(pp: &T, signed_pz: &T, pt2: T) -> T
 where
-    T: Real + RealLike + PartialOrd + Clone + From<f64>,
+    T: Real + RealLike + PartialOrd + Clone + TryFrom<f64>,
 {
     if *signed_pz >= T::new_zero() {
         pp.clone() + signed_pz.clone()
@@ -94,9 +100,9 @@ where
 #[cfg(feature = "symbolica-runtime")]
 pub(super) fn on_the_axis_generic<T>(pt2: &T, scale: &T) -> bool
 where
-    T: Real + RealLike + PartialOrd + Clone + From<f64>,
+    T: Real + RealLike + PartialOrd + Clone + TryFrom<f64>,
 {
-    let tilt2 = T::from(LIGHT_CONE_AXIS_TILT * LIGHT_CONE_AXIS_TILT);
+    let tilt2 = binary64::<T>(LIGHT_CONE_AXIS_TILT * LIGHT_CONE_AXIS_TILT);
     *pt2 <= scale.clone() * scale.clone() * tilt2
 }
 
@@ -109,7 +115,7 @@ where
 #[cfg(feature = "symbolica-runtime")]
 pub(super) fn massless_light_cone_generic<T>(energy: &T, px: &T, py: &T, pz: &T) -> T
 where
-    T: Real + RealLike + PartialOrd + Clone + From<f64>,
+    T: Real + RealLike + PartialOrd + Clone + TryFrom<f64>,
 {
     if energy.clone() * pz.clone() >= T::new_zero() {
         return energy.clone() + pz.clone();
@@ -128,6 +134,11 @@ where
     T: Real + RealLike + Clone,
 {
     let magnitude = value.norm();
+    // `Float256` has no negative zero: dividing by its zero ends the
+    // evaluation, which is then repeated in `Float`.
+    if is_zero(sign_source) && !(-T::new_zero()).to_f64().is_sign_negative() {
+        return magnitude / T::new_zero();
+    }
     if sign_source.to_f64().is_sign_negative() {
         -magnitude
     } else {
@@ -467,7 +478,7 @@ pub(crate) fn ext_antiquark_dirac_massive(
 #[cfg(feature = "symbolica-runtime")]
 pub(super) fn ext_quark_dirac_generic<T>(momentum: &[T; 4], helicity: i32) -> [Complex<T>; 4]
 where
-    T: Real + RealLike + From<f64> + PartialOrd + Clone,
+    T: Real + RealLike + TryFrom<f64> + PartialOrd + Clone,
 {
     let energy = momentum[0].clone();
     let px = momentum[1].clone();
@@ -531,7 +542,7 @@ where
 #[cfg(feature = "symbolica-runtime")]
 pub(super) fn ext_antiquark_dirac_generic<T>(momentum: &[T; 4], helicity: i32) -> [Complex<T>; 4]
 where
-    T: Real + RealLike + From<f64> + PartialOrd + Clone,
+    T: Real + RealLike + TryFrom<f64> + PartialOrd + Clone,
 {
     let energy = momentum[0].clone();
     let px = momentum[1].clone();
@@ -604,7 +615,7 @@ pub(super) fn ext_dirac_massive_generic<T>(
     antiparticle: bool,
 ) -> RusticolResult<[Complex<T>; 4]>
 where
-    T: Real + RealLike + From<f64> + PartialOrd + Clone,
+    T: Real + RealLike + TryFrom<f64> + PartialOrd + Clone,
 {
     let zero = T::new_zero();
     let energy = momentum[0].clone();
@@ -740,7 +751,7 @@ pub(super) fn ext_massive_vector_generic<T>(
     mass: T,
 ) -> [Complex<T>; 4]
 where
-    T: Real + RealLike + From<f64> + PartialOrd + Clone,
+    T: Real + RealLike + TryFrom<f64> + PartialOrd + Clone,
 {
     let energy = momentum[0].clone();
     if energy < T::new_zero() {
@@ -864,7 +875,7 @@ pub(super) fn spin2_outer_generic<T>(
     right: &[Complex<T>; 4],
 ) -> [Complex<T>; 16]
 where
-    T: Real + RealLike + From<f64> + Clone,
+    T: Real + RealLike + TryFrom<f64> + Clone,
 {
     std::array::from_fn(|index| left[index / 4].clone() * right[index % 4].clone())
 }
@@ -876,7 +887,7 @@ pub(super) fn ext_spin2_generic<T>(
     mass: T,
 ) -> RusticolResult<[Complex<T>; 16]>
 where
-    T: Real + RealLike + From<f64> + PartialOrd + Clone,
+    T: Real + RealLike + TryFrom<f64> + PartialOrd + Clone,
 {
     if is_zero(&mass) {
         if ![-2, 2].contains(&helicity) {
@@ -968,7 +979,7 @@ pub(crate) fn ext_gluon(momentum: [f64; 4], helicity: i32) -> [Complex<f64>; 4] 
 #[cfg(feature = "symbolica-runtime")]
 pub(super) fn ext_gluon_generic<T>(momentum: &[T; 4], helicity: i32) -> [Complex<T>; 4]
 where
-    T: Real + RealLike + From<f64> + PartialOrd + Clone,
+    T: Real + RealLike + TryFrom<f64> + PartialOrd + Clone,
 {
     let energy = momentum[0].clone();
     let px = momentum[1].clone();
@@ -1099,7 +1110,7 @@ pub(super) fn ext_quark_weyl_generic<T>(
     chirality: i32,
 ) -> Vec<Complex<T>>
 where
-    T: Real + RealLike + From<f64> + PartialOrd + Clone,
+    T: Real + RealLike + TryFrom<f64> + PartialOrd + Clone,
 {
     let energy = momentum[0].clone();
     let px = momentum[1].clone();
@@ -1248,7 +1259,7 @@ pub(super) fn ext_antiquark_weyl_generic<T>(
     chirality: i32,
 ) -> Vec<Complex<T>>
 where
-    T: Real + RealLike + From<f64> + PartialOrd + Clone,
+    T: Real + RealLike + TryFrom<f64> + PartialOrd + Clone,
 {
     let energy = momentum[0].clone();
     let px = momentum[1].clone();
@@ -1762,7 +1773,7 @@ pub(crate) fn massless_dirac_batch<T>(
     antiquarks: &[bool],
 ) -> RusticolResult<Vec<[Complex<T>; 4]>>
 where
-    T: Real + RealLike + From<f64> + PartialOrd + Clone,
+    T: Real + RealLike + TryFrom<f64> + PartialOrd + Clone,
 {
     if momenta.len() != helicities.len() || momenta.len() != antiquarks.len() {
         return Err(RusticolError::invalid_argument(

@@ -2014,54 +2014,33 @@ impl ExecutionRuntime {
     }
 
     #[cfg(feature = "symbolica-runtime")]
-    pub(super) fn run_double(
+    pub(super) fn run_generic<T>(
         &mut self,
-        batch: &[Vec<[DoubleFloat; 4]>],
-    ) -> RusticolResult<(Vec<DoubleFloat>, RuntimeProfile)> {
+        batch: &[Vec<[T; 4]>],
+        binary_precision: Option<u32>,
+    ) -> RusticolResult<(Vec<T>, RuntimeProfile)>
+    where
+        T: RusticolHighPrecisionNumber,
+        Complex<T>: Real + EvaluationDomain,
+    {
         if self.has_compiled_symmetric_group_diagnostic() {
             return Err(
                 self.compiled_symmetric_group_unsupported("exact/high-precision evaluation")
             );
         }
         if let Some(sum_runtime) = self.helicity_sum_runtime.as_mut() {
-            return sum_runtime.run_double(batch);
+            return sum_runtime.run_generic(batch, binary_precision);
         }
         if self.color_topology_replay_enabled {
-            return self.run_generic_with_color_topology_replay(batch, None);
+            return self.run_generic_with_color_topology_replay(batch, binary_precision);
         }
         if self.lc_topology_replay_enabled {
-            return self.run_generic_with_lc_topology_replay(batch, None);
+            return self.run_generic_with_lc_topology_replay(batch, binary_precision);
         }
         if self.has_compiled_helicity_execution_plan() {
-            return self.run_generic_with_helicity_recurrence(batch, None);
+            return self.run_generic_with_helicity_recurrence(batch, binary_precision);
         }
-        self.run_generic_materialized(batch, None)
-    }
-
-    #[cfg(feature = "symbolica-runtime")]
-    pub(super) fn run_float(
-        &mut self,
-        batch: &[Vec<[Float; 4]>],
-        binary_precision: u32,
-    ) -> RusticolResult<(Vec<Float>, RuntimeProfile)> {
-        if self.has_compiled_symmetric_group_diagnostic() {
-            return Err(
-                self.compiled_symmetric_group_unsupported("exact/high-precision evaluation")
-            );
-        }
-        if let Some(sum_runtime) = self.helicity_sum_runtime.as_mut() {
-            return sum_runtime.run_float(batch, binary_precision);
-        }
-        if self.color_topology_replay_enabled {
-            return self.run_generic_with_color_topology_replay(batch, Some(binary_precision));
-        }
-        if self.lc_topology_replay_enabled {
-            return self.run_generic_with_lc_topology_replay(batch, Some(binary_precision));
-        }
-        if self.has_compiled_helicity_execution_plan() {
-            return self.run_generic_with_helicity_recurrence(batch, Some(binary_precision));
-        }
-        self.run_generic_materialized(batch, Some(binary_precision))
+        self.run_generic_materialized(batch, binary_precision)
     }
 
     pub(super) fn run_f64_with_lc_topology_replay(

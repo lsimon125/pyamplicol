@@ -652,6 +652,7 @@ mod tests {
             ),
             exact_eval_source: None,
             double_eval: None,
+            float256_eval: None,
             arb_eval: None,
             input_len: 1,
             output_len: 1,

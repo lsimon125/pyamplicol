@@ -107,7 +107,7 @@ where
         for entry in map {
             let source = &point[entry.source_index];
             for (target, source_component) in mapped[entry.target_index].iter_mut().zip(source) {
-                *target = T::from(entry.sign) * source_component.clone();
+                *target = binary64::<T>(entry.sign) * source_component.clone();
             }
         }
         mapped_batch.push(mapped);
