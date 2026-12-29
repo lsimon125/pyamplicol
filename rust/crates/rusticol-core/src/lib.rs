@@ -151,7 +151,7 @@ pub mod __private {
     where
         T: symbolica::domains::float::Real
             + symbolica::domains::float::RealLike
-            + From<f64>
+            + TryFrom<f64>
             + PartialOrd
             + Clone,
     {

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use symbolica::evaluate::JITCompiledEvaluator;
 #[cfg(feature = "symbolica-runtime")]
 use symbolica::prelude::{
-    BatchEvaluator, Complex, DoubleFloat, EvaluationDomain, ExpressionEvaluator, Float,
+    BatchEvaluator, Complex, DoubleFloat, EvaluationDomain, ExpressionEvaluator, Float, Float256,
     JITCompilationSettings, Rational, Real, RealLike,
 };
 
@@ -2446,6 +2446,9 @@ struct LoadedEvaluator {
     exact_eval_source: Option<EvaluatorPayloadSource>,
     #[cfg(feature = "symbolica-runtime")]
     double_eval: Option<ExpressionEvaluator<Complex<DoubleFloat>>>,
+    /// The evaluator in `Float256`, or why it has none.
+    #[cfg(feature = "symbolica-runtime")]
+    float256_eval: Option<RusticolResult<ExpressionEvaluator<Complex<Float256>>>>,
     #[cfg(feature = "symbolica-runtime")]
     arb_eval: Option<(u32, ExpressionEvaluator<Complex<Float>>)>,
     input_len: usize,
@@ -2454,7 +2457,7 @@ struct LoadedEvaluator {
 
 #[cfg(feature = "symbolica-runtime")]
 trait RusticolHighPrecisionNumber:
-    Real + RealLike + From<f64> + PartialOrd + Clone + EvaluationDomain
+    Real + RealLike + TryFrom<f64> + PartialOrd + Clone + EvaluationDomain
 where
     Complex<Self>: Real + EvaluationDomain,
 {
@@ -2466,7 +2469,7 @@ where
     ) -> RusticolResult<()>;
 
     /// A binary64 constant of the artifact (normalization, colour weight, model parameter,
-    /// mass) at the working precision. The binary64 value itself is exact, but `From<f64>`
+    /// mass) at the working precision. The binary64 value itself is exact, but `TryFrom<f64>`
     /// gives a 53-bit `Float`, and a `Float` product is rounded to the smaller precision of its
     /// factors, so every result would carry only binary64 accuracy.
     fn from_f64_constant(value: f64, binary_precision: Option<u32>) -> Self;
@@ -4977,6 +4980,10 @@ mod validation;
 use validation::*;
 
 mod correlated;
+#[cfg(feature = "symbolica-runtime")]
+mod float256;
+#[cfg(feature = "symbolica-runtime")]
+use float256::{PointRows, evaluate_float256_or_float};
 mod native_runtime;
 pub use correlated::{
     NativeCorrelatedEvaluation, NativeCorrelatedRequest, NativeDecimalCorrelatedEvaluation,

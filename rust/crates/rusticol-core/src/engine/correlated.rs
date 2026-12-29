@@ -1039,8 +1039,8 @@ const EXACT_WEIGHT_GUARD_BITS: u32 = 64;
 #[cfg(feature = "symbolica-runtime")]
 impl NativeRuntime {
     /// [`Self::evaluate_correlated_many_f64`] in double-double
-    /// (`decimal_digits == 32`) or arbitrary precision (`ceil(decimal_digits ·
-    /// log2 10)` bits; 16 selects binary64), with decimal momenta
+    /// (`decimal_digits == 32`) or arbitrary precision (at least
+    /// `ceil(decimal_digits · log2 10)` bits; 16 selects binary64), with decimal momenta
     /// (`[point][external leg][4]`) and spin vectors, as
     /// [`Self::evaluate_with_precision`]. The stages, the spin-vector source
     /// replacement, the exact colour weights of the declared correlations and
@@ -1118,26 +1118,35 @@ impl NativeRuntime {
                 evaluation.values.into_iter().flatten().collect(),
                 decimal_digits,
             )
-        } else if decimal_digits == 32 {
-            self.ensure_exact_model_parameters()?;
-            let batch = self.prepare_double_batch(momenta, point_count)?;
-            let mut values =
-                evaluate_many_generic::<DoubleFloat>(self, &batch, requests, helicity_ids, None)?;
-            self.apply_process_group_factor_high_precision(&mut values, None);
-            native_runtime::format_decimal_values(values, decimal_digits)
         } else {
             self.ensure_exact_model_parameters()?;
-            let binary_precision = decimal_digits_to_bits(decimal_digits);
-            let batch = self.prepare_float_batch(momenta, point_count, binary_precision)?;
-            let mut values = evaluate_many_generic::<Float>(
-                self,
-                &batch,
-                requests,
-                helicity_ids,
-                Some(binary_precision),
-            )?;
-            self.apply_process_group_factor_high_precision(&mut values, Some(binary_precision));
-            native_runtime::format_decimal_values(values, decimal_digits)
+            let inputs = (point_count, requests, helicity_ids);
+            let rows = if decimal_digits == 32 {
+                let batch = self.prepare_double_batch(momenta, point_count)?;
+                let (values, ()) = evaluate_many_generic(self, &batch, 0, inputs, None)?;
+                native_runtime::format_decimal_values(values, decimal_digits)
+            } else {
+                let binary_precision = decimal_digits_to_bits(decimal_digits);
+                let batch = self.prepare_float_batch(momenta, point_count, binary_precision)?;
+                let (values, ()) = evaluate_float256_or_float(
+                    self,
+                    &batch,
+                    binary_precision,
+                    |native, batch, first, bits| {
+                        evaluate_many_generic(native, batch, first, inputs, bits)
+                    },
+                    |native, batch, first, bits| {
+                        evaluate_many_generic(native, batch, first, inputs, bits)
+                    },
+                )?;
+                native_runtime::format_decimal_values(values, decimal_digits)
+            };
+            // From one row per point to one per request.
+            let slot = |request: usize, point: usize| 2 * (point * requests.len() + request);
+            (0..requests.len())
+                .flat_map(|request| (0..point_count).map(move |point| slot(request, point)))
+                .flat_map(|slot| rows[slot..slot + 2].iter().cloned())
+                .collect()
         };
         let mut values = values.into_iter();
         let values = std::iter::from_fn(|| Some([values.next()?, values.next()?])).collect();
@@ -1154,16 +1163,31 @@ impl NativeRuntime {
 #[cfg(feature = "symbolica-runtime")]
 type GenericSpinVectors<T> = BTreeMap<usize, Vec<[Complex<T>; 4]>>;
 
-/// The generic-precision counterpart of [`evaluate_many`]: flattened
-/// request-major `[real, imaginary]` values, before the process-group factor.
+/// The one spin vector of all points, or those of the points of a batch.
+#[cfg(feature = "symbolica-runtime")]
+fn one_or_each<V>(vectors: &[V], first_point: usize, point_count: usize) -> &[V] {
+    match vectors {
+        [_] => vectors,
+        _ => &vectors[first_point..first_point + point_count],
+    }
+}
+
+/// The generic-precision counterpart of [`evaluate_many`] for the points of
+/// `batch`, which are those from `first_point` on of the `total_points` that
+/// the spin vectors belong to: a row of `[real, imaginary]` values, one pair
+/// per request, for every point.
 #[cfg(feature = "symbolica-runtime")]
 fn evaluate_many_generic<T>(
     native: &mut NativeRuntime,
     batch: &[Vec<[T; 4]>],
-    requests: &[NativeDecimalCorrelatedRequest],
-    helicity_ids: Option<&[String]>,
+    first_point: usize,
+    (total_points, requests, helicity_ids): (
+        usize,
+        &[NativeDecimalCorrelatedRequest],
+        Option<&[String]>,
+    ),
     binary_precision: Option<u32>,
-) -> RusticolResult<Vec<T>>
+) -> RusticolResult<PointRows<T, ()>>
 where
     T: RusticolHighPrecisionNumber,
     Complex<T>: Real + EvaluationDomain,
@@ -1224,11 +1248,12 @@ where
                 let mut key = Vec::new();
                 let mut vectors = BTreeMap::new();
                 for (&leg, values) in decimal {
-                    if values.is_empty() || (values.len() != 1 && values.len() != point_count) {
+                    if values.is_empty() || (values.len() != 1 && values.len() != total_points) {
                         return Err(invalid(
                             "spin vectors must be finite, with one vector or one per phase-space point",
                         ));
                     }
+                    let values = one_or_each(values, first_point, point_count);
                     key.push((
                         leg,
                         (0..point_count)
@@ -1257,11 +1282,12 @@ where
                 (key, vectors)
             }
             None => {
-                correlated.validate_vectors(&correlated.vectors, Some(point_count))?;
+                correlated.validate_vectors(&correlated.vectors, Some(total_points))?;
                 let key = correlated
                     .vectors
                     .iter()
                     .map(|(&leg, values)| {
+                        let values = one_or_each(values, first_point, point_count);
                         (
                             leg,
                             (0..point_count)
@@ -1279,7 +1305,7 @@ where
                     .vectors
                     .iter()
                     .map(|(&leg, values)| {
-                        let converted = values
+                        let converted = one_or_each(values, first_point, point_count)
                             .iter()
                             .map(|vector| {
                                 vector.map(|[re, im]| {
@@ -1304,7 +1330,7 @@ where
     }
     let mut values = vec![T::new_zero(); 2 * point_count * requests.len()];
     if requests.is_empty() {
-        return Ok(values);
+        return Ok((values, ()));
     }
     // Exact colour weights at the working precision, once per used matrix.
     let weight_bits = bits + EXACT_WEIGHT_GUARD_BITS;
@@ -1444,13 +1470,14 @@ where
                         }
                     }
                 }
-                let slot = 2 * (request * point_count + point);
+                let slot = 2 * (point * requests.len() + request);
                 values[slot] = real * normalization.clone();
                 values[slot + 1] = imag * normalization.clone();
             }
         }
     }
-    Ok(values)
+    native.apply_process_group_factor_high_precision(&mut values, binary_precision);
+    Ok((values, ()))
 }
 
 /// The certified zero groups of a process, per retained helicity: each
