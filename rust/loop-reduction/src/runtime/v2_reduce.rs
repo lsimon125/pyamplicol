@@ -110,6 +110,7 @@ use ninjars::fast::{
 };
 use ninjars_symbolica::OneLoopNativeMasters;
 pub use ninjars_symbolica::PoleSelection;
+use ninjars_symbolica::cancellation_ladder::LadderRule;
 pub use rusticol_core::loop_execution::v2::Poles;
 use rusticol_core::loop_execution::v2::{RescueCarrier, TrackedPrecision, TrackedSums};
 use std::collections::{BTreeMap, HashMap};
@@ -363,8 +364,10 @@ pub struct V2Output {
     /// its binary64 value, a generic ladder lane whose rung resolution is
     /// not credible (formed in f64, an overflowing term modulus reads zero)
     /// gives none, nor does a lane served from its best value after a
-    /// refusal. A check that reads such a lane's value tests its residue
-    /// together with these bounds, and is inconclusive where one is missing.
+    /// refusal, save a vanishing one returned because no lane rescue follows
+    /// ([`V2Reducer::set_unrescued`]: the resolution of its carrier). A check
+    /// that reads such a lane's value tests its residue together with these
+    /// bounds, and is inconclusive where one is missing.
     pub uncertified_bounds: Vec<(usize, usize, [f64; 3])>,
 }
 
@@ -537,7 +540,9 @@ pub const UNCERTIFIED_OUTSIDE_DOMAIN: &str =
 /// The reasons of a lane refused by NinjaRS's rescue and by every carrier of
 /// pyAmpliCol's lane rescue whose best value at the highest precision tried
 /// is consistent with zero within its own absolute bound
-/// ([`V2Reducer::set_vanishing`]): returned, its accuracy not established.
+/// ([`V2Reducer::set_vanishing`]), and of a lane the generic engine itself
+/// returns so at arbitrary precision when no lane rescue follows
+/// ([`V2Reducer::set_unrescued`]): returned, its accuracy not established.
 pub const UNCERTIFIED_VANISHING_DD: &str = "a reduction lane vanishes within the resolution of \
      its own terms at double-double; no symmetry proof";
 pub const UNCERTIFIED_VANISHING_ARBITRARY: &str = "a reduction lane vanishes within the \
@@ -1303,6 +1308,7 @@ impl FastEngine {
             target: Some(self.lane_target),
             best_effort: self.best_effort,
             vanishing: self.vanishing,
+            unrescued: false,
         }
     }
 
@@ -2129,6 +2135,8 @@ where
     /// best value is consistent with zero ([`V2Reducer::set_vanishing`]: the
     /// lane rescue's last carrier only); None: such lanes stay refused.
     vanishing: Option<&'static str>,
+    /// No lane rescue follows the reductions ([`V2Reducer::set_unrescued`]).
+    unrescued: bool,
     /// The engine's copies of a parallel reduction ([`reduce_sliced`]).
     workers: EnginePool<GenericEngine<T>>,
     /// The (n, rank) of the templates built since [`Self::begin_call`]
@@ -2146,6 +2154,7 @@ struct GenericSettings<T> {
     target: Option<f64>,
     best_effort: bool,
     vanishing: Option<&'static str>,
+    unrescued: bool,
 }
 
 impl<T: Carrier> GenericEngine<T>
@@ -2166,6 +2175,7 @@ where
             )),
             best_effort: false,
             vanishing: None,
+            unrescued: false,
             workers: EnginePool::new(),
             built: Vec::new(),
         }
@@ -2179,6 +2189,7 @@ where
             target: self.target,
             best_effort: self.best_effort,
             vanishing: self.vanishing,
+            unrescued: self.unrescued,
         }
     }
 
@@ -2192,6 +2203,7 @@ where
             self.set_cancellation_target(settings.target);
         }
         self.vanishing = settings.vanishing;
+        self.unrescued = settings.unrescued;
     }
 
     /// The start of a reduction call: the templates built so far are kept
@@ -2344,6 +2356,45 @@ where
         .then_some(bound)
 }
 
+/// The rule of [`V2Reducer::set_unrescued`] for a refused ladder `record` of a
+/// lane with the numerator `coefficients`, in a carrier of `working` bits: None
+/// when its best value is not consistent with zero ([`consistent_with_zero`]),
+/// else the bound of that value ([`below_resolution_bound`]), where credible.
+///
+/// Both take the resolution of this carrier, `2^-k` of the lane's term moduli
+/// (their largest over the Laurent coefficients, as the engine's own stability
+/// test reads them), in place of the record's: that is the rounding of the
+/// highest rung alone, while the inputs, which no rung improves, leave a lane
+/// that vanishes for momenta on their mass shells with the momenta's rounding.
+/// `k` is half the carrier's bits, below which the stability test accepts no
+/// value (`EvaluationStatus::Unstable`), or the largest tracked precision of a
+/// coefficient less the ladder's margin where that is smaller: a numerator of
+/// rounding noise alone resolves nothing (`k = 0`).
+fn vanishing_without_rescue<T: NativeFloat>(
+    record: &crate::LadderLaneRecord<T>,
+    working: u32,
+    coefficients: &[Complex<T>],
+) -> Option<Option<[f64; 3]>>
+where
+    Complex<T>: Real + EvaluationDomain,
+{
+    let known = coefficients
+        .iter()
+        .flat_map(|c| [&c.re, &c.im])
+        .filter(|x| !x.is_fully_zero())
+        .map(|x| x.get_precision())
+        .max()?;
+    let margin = LadderRule::default().margin_bits as u32;
+    let kept = (working / 2).min(known.saturating_sub(margin));
+    let moduli = record.term_moduli?.into_iter().fold(0.0, f64::max);
+    let resolved = crate::LadderLaneRecord {
+        absolute_bound: Some([moduli * (-f64::from(kept)).exp2(); 3]),
+        ..record.clone()
+    };
+    consistent_with_zero(&resolved)?;
+    Some(below_resolution_bound(&resolved))
+}
+
 fn template(rank: usize) -> (String, Vec<String>) {
     let parameters: Vec<_> = (0..ncoeff(rank)).map(|k| format!("c{k}")).collect();
     let terms: Vec<_> = monomials(rank)
@@ -2434,6 +2485,7 @@ where
         let ladder = self.ladder_on();
         let serve_best = self.best_effort && RESCUE_IN_BEST_EFFORT;
         let vanishing = self.vanishing;
+        let (unrescued, working) = (self.unrescued, self.prototype.get_precision());
         let reductions = match self.reductions.entry((input.n, input.rank)) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
@@ -2533,6 +2585,20 @@ where
                     // of zero: returned, its accuracy not established.
                     best[row] = record.best;
                     zero_reason[row] = Some(reason);
+                } else if unrescued
+                    && !record.served
+                    && record.sector == 0
+                    && let Some(bound) = vanishing_without_rescue(
+                        &record,
+                        working,
+                        &input.coefficients[(start + row) * width..(start + row + 1) * width],
+                    )
+                {
+                    // The same rule where no lane rescue follows, at the
+                    // resolution of this carrier: returned with its bound.
+                    vanishing_bound[row] = bound;
+                    best[row] = record.best;
+                    zero_reason[row] = Some(UNCERTIFIED_VANISHING_ARBITRARY);
                 } else if !record.served && serve_best && record.sector == 0 {
                     // The engine's numerators live in epsilon sector 0 (the
                     // others are zero, `template`): its best value is the lane's.
@@ -2558,10 +2624,12 @@ where
                                 // A lane below the resolution of its own terms at
                                 // the ladder's highest rung carries that rung's
                                 // bound where it is credible
-                                // (`below_resolution_bound`); a lane served from
-                                // its best value after a refusal carries none
+                                // (`below_resolution_bound`), and one returned
+                                // because no lane rescue follows that of this
+                                // carrier; any other lane served from its best
+                                // value after a refusal carries none
                                 // (`V2Output::uncertified_bounds`).
-                                bound: vanishing.and(below),
+                                bound: below,
                                 rescued: vanishing,
                             },
                             _ => Outcome {
@@ -2690,6 +2758,22 @@ impl V2Reducer {
             Engines::Double(engine) => engine.vanishing = reason,
             Engines::DoubleDouble(engine) => engine.vanishing = reason,
             Engines::Arbitrary(engine) => engine.vanishing = reason,
+        }
+    }
+
+    /// Whether no lane rescue follows the reductions (off by default). Then
+    /// nothing else returns a vanishing lane at arbitrary precision, where the
+    /// ladder refuses it: its numerator keeps the momenta's rounding, or its
+    /// own, to few tracked bits, and no rung meets the target. The generic
+    /// engine returns such a lane itself, uncertified
+    /// ([`UNCERTIFIED_VANISHING_ARBITRARY`]) and with its bound, when its best
+    /// value is consistent with zero within the resolution of this carrier
+    /// ([`vanishing_without_rescue`]); any other refused lane stays refused.
+    /// Arbitrary precision only: the fixed carriers track no input precision,
+    /// and their ladder serves the lane.
+    pub fn set_unrescued(&mut self, unrescued: bool) {
+        if let Engines::Arbitrary(engine) = &mut self.engines {
+            engine.unrescued = unrescued;
         }
     }
 
@@ -4149,6 +4233,94 @@ mod tests {
                 .unwrap_or(f64::INFINITY);
             let error = (value.re - truth.re).hypot(value.im - truth.im);
             assert!(error <= bound, "error {error:e} above the bound {bound:e}");
+        }
+    }
+
+    /// The rule where no lane rescue follows (`V2Reducer::set_unrescued`), on
+    /// the bubble above at 256 bits: a lane zero by symmetry whose numerator
+    /// keeps the rounding of its inputs to two tracked bits
+    /// (`N = 1 + 2 q0 + 1e-70 i`), and one whose numerator is nothing else
+    /// (`N = 1e-70`), are refused by every rung; without a lane rescue they
+    /// are returned uncertified, with a bound that covers them. A lane whose
+    /// terms cancel to less than half the carrier's bits is not consistent
+    /// with zero (`N = 2^100 (1 + 2 q0) + i`, at a target no rung meets): it
+    /// stays refused. The default (a lane rescue follows) refuses all three.
+    #[test]
+    fn a_vanishing_arbitrary_precision_lane_is_returned_when_no_rescue_follows() {
+        use symbolica::domains::float::RealLike;
+        let _unlock = pyamplicol::unlock(); // generic engine
+        let bits = V2Reducer::new("arbitrary", Some(77), "generic", true)
+            .unwrap()
+            .precision_bits();
+        let float = |x: f64| Float::with_val(bits, x);
+        let noise = || Float::with_val(2, 1e-70);
+        let run = |unrescued: bool, target: f64, c0: Complex<Float>, c1: Float| {
+            let mut reducer = V2Reducer::new("arbitrary", Some(77), "generic", true).unwrap();
+            reducer.set_target(target);
+            reducer.set_unrescued(unrescued);
+            let c = |x: f64| Complex::new(float(x), float(0.0));
+            let batch = |values: Vec<Complex<Float>>, columns| {
+                Batch::typed(values, vec![0], columns, bits).unwrap()
+            };
+            let mut shifts = vec![c(0.0); 8];
+            shifts[4] = c(1.0);
+            let shifts = batch(shifts, 8);
+            let masses = batch(vec![c(4.0), c(4.0)], 2);
+            let scales = batch(vec![c(1.0)], 1);
+            let s_matrix = batch(vec![c(0.0), c(1.0), c(1.0), c(0.0)], 4);
+            let mut numerator = vec![c(0.0); ncoeff(1)];
+            numerator[0] = c0;
+            numerator[1] = Complex::new(c1, float(0.0));
+            let coefficients = batch(numerator, ncoeff(1));
+            let group = FamilyGroup {
+                propagators: 2,
+                shifts: &shifts,
+                masses_squared: &masses,
+                scales_squared: &scales,
+                s_matrix: &s_matrix,
+                coefficients: &coefficients,
+            };
+            let options = ReduceOptions {
+                poles: Poles::None,
+                ..ReduceOptions::default()
+            };
+            reducer.reduce(&[group], options).unwrap()
+        };
+        let status = |output: &V2Output| output.direct[0].statuses()[0].1.clone();
+        let default = crate::reduction_policy::DEFAULT_TARGET;
+        for (c0, c1, largest) in [
+            (Complex::new(float(1.0), noise()), float(2.0), 1e-36),
+            (Complex::new(noise(), float(0.0)), float(0.0), 1e-68),
+        ] {
+            let refused = run(false, default, c0.clone(), c1.clone());
+            assert_ne!(status(&refused), "success");
+            assert!(refused.uncertified.is_empty());
+            let served = run(true, default, c0, c1);
+            assert_eq!(status(&served), "success");
+            assert_eq!(
+                served.uncertified,
+                [(0, 0, UNCERTIFIED_VANISHING_ARBITRARY)]
+            );
+            let &(_, _, bound) = served.uncertified_bounds.first().expect("a bound");
+            let value = match served.direct[0].values().unwrap().data() {
+                super::super::batch::Data::Arbitrary(v) => v[0].re.to_f64().hypot(v[0].im.to_f64()),
+                _ => panic!("an arbitrary-precision batch"),
+            };
+            assert!(
+                0.0 < value && value <= bound[0] && bound[0] < largest,
+                "{value:e} {bound:?}"
+            );
+        }
+        let big = 2f64.powi(100);
+        for unrescued in [false, true] {
+            let output = run(
+                unrescued,
+                1e-90 * crate::reduction_policy::RESCUE_SAFETY,
+                Complex::new(float(big), float(1.0)),
+                float(2.0 * big),
+            );
+            assert_ne!(status(&output), "success", "{unrescued}");
+            assert!(output.uncertified.is_empty());
         }
     }
 

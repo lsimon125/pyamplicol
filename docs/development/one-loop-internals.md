@@ -832,6 +832,18 @@ whatever the stability estimate says.
   coefficient ("... at double-double" or "... at arbitrary precision; no
   symmetry proof"). A refused lane whose best value is not consistent with
   zero stays refused (best effort).
+- A vanishing lane at arbitrary precision with the lane rescue off
+  (`V2Reducer::set_unrescued`). The ladder refuses such a lane, because its
+  numerator keeps the rounding of the momenta, or its own, to a few tracked
+  bits; no higher precision follows, so NinjaRS's generic engine returns it
+  itself, with the reason "... at arbitrary precision; no symmetry proof" and
+  a bound. The value must lie below the resolution of the working precision:
+  $$2^{-k}$$ of the lane's terms, with $$k$$ half the working bits, or the
+  tracked bits of the best-known numerator coefficient less the ladder's
+  margin of 8 where that is smaller. Any other refused lane fails its point;
+  so does a vanishing one when the momenta miss their mass shells by more than
+  this resolution, and above about 600 digits, where the bound has no binary64
+  value.
 - A binary64 lane that the fast engine's rescue refuses and whose re-reduced
   double-double value is consistent with zero within that re-reduction's own
   absolute error estimate is served the same way by the reduction itself,
