@@ -5110,6 +5110,8 @@ pub(crate) use evaluator::symjit_plane::decode_plane_application_mir;
 pub(crate) use evaluator::symjit_plane::{
     PlaneDescriptor, SymjitPlaneKernel, SymjitPlaneLayout, symjit_host_cpu_supported,
 };
+#[cfg(any(feature = "f64-compiled", feature = "f64-symjit"))]
+pub use evaluator::symjit_plane::unpromoted_plane_kernels;
 #[cfg(all(
     feature = "symbolica-runtime",
     any(test, feature = "python-generation-bridge")

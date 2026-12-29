@@ -106,7 +106,7 @@ pub use engine::{
     RecurrenceExport, RecurrenceExportAlphaS, RecurrenceExportCrossing, RecurrenceExportCurrent,
     RecurrenceExportHelicity, RecurrenceExportKernel, RecurrenceExportLeg,
     RecurrenceExportMomentumTerm, RecurrenceExportParameter, RecurrenceExportProgram,
-    RecurrenceExportReduction, RecurrenceExportRun,
+    RecurrenceExportReduction, RecurrenceExportRun, unpromoted_plane_kernels,
 };
 pub use error::{RusticolError, RusticolErrorKind, RusticolResult};
 pub use metadata::{

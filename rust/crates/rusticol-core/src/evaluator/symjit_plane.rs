@@ -283,6 +283,16 @@ fn plane_code_cache() -> &'static PlaneCodeSlots {
 
 static PLANE_CODE_BUILDS: AtomicUsize = AtomicUsize::new(0);
 static PLANE_CODE_BUILD_NUMBER: AtomicU64 = AtomicU64::new(0);
+static UNPROMOTED_PLANE_KERNELS: AtomicUsize = AtomicUsize::new(0);
+
+/// Kernels loaded in this process that SymJIT could not compile with register
+/// promotion and that run as stored: the same results, but one point per call
+/// can take 1.4 to 1.7 times as long. A kernel without subroutines and any
+/// kernel on another processor than x86-64 needs no promotion and does not
+/// count.
+pub fn unpromoted_plane_kernels() -> usize {
+    UNPROMOTED_PLANE_KERNELS.load(Ordering::Relaxed)
+}
 
 fn plane_code_slot(key: PlaneCodeKey) -> Arc<PlaneCodeSlot> {
     plane_code_cache()
@@ -2153,6 +2163,9 @@ fn validate_application(
 ///
 /// Compiling a kernel takes 1.4 to 1.8 times as long as without promotion, 0.1
 /// to 2 ms more per kernel, once per process.
+///
+/// A kernel that SymJIT cannot promote is compiled as stored and counted
+/// ([`unpromoted_plane_kernels`]).
 fn load_plane_application(input: &mut &[u8], config: &Config) -> Result<Application, String> {
     fn text(error: impl std::fmt::Display) -> String {
         error.to_string()
@@ -2169,16 +2182,31 @@ fn load_plane_application(input: &mut &[u8], config: &Config) -> Result<Applicat
             Application::load(&mut &*stored, config).map_err(text)?;
         }
         prog.builder.config.set_promote(true);
-        if let Ok(mirs) = prog.builder.prepare_kernel_mirs(&mut mir, false)
-            && let Ok(application) = Application::with_mir(prog, reals, mir, mirs)
-            && application.compiled.is_some()
-        {
-            return Ok(application);
-        }
-        // A kernel SymJIT cannot promote is compiled as stored.
+        let promoted = prog
+            .builder
+            .prepare_kernel_mirs(&mut mir, false)
+            .ok()
+            .and_then(|mirs| Application::with_mir(prog, reals, mir, mirs).ok())
+            .filter(|application| application.compiled.is_some());
+        return promoted_or_as_stored(promoted, input, stored, config);
     }
     *input = stored;
     Application::load(input, config).map_err(text)
+}
+
+/// The promoted kernel, or without one the kernel as stored, which is counted.
+fn promoted_or_as_stored<'a>(
+    promoted: Option<Application>,
+    input: &mut &'a [u8],
+    stored: &'a [u8],
+    config: &Config,
+) -> Result<Application, String> {
+    if let Some(application) = promoted {
+        return Ok(application);
+    }
+    UNPROMOTED_PLANE_KERNELS.fetch_add(1, Ordering::Relaxed);
+    *input = stored;
+    Application::load(input, config).map_err(|error| error.to_string())
 }
 
 /// Decodes and validates a storage-v4 SymJIT plane application's pre-complexifier
@@ -3218,8 +3246,17 @@ mod tests {
             }
             outputs
         };
+        // Without a promoted kernel the stored one is compiled, and counted.
+        let before = unpromoted_plane_kernels();
+        let mut input = &[][..];
+        let fallback = promoted_or_as_stored(None, &mut input, &bytes, &config).unwrap();
+        assert!(input.is_empty());
+        assert!(!fallback.config.promote());
+        assert!(unpromoted_plane_kernels() > before);
+
         let expected = evaluate(plain);
         assert_eq!(evaluate(loaded), expected);
+        assert_eq!(evaluate(fallback), expected);
         assert!(expected.iter().all(|kernel| *kernel == expected[0]));
         assert!(
             expected[0]
